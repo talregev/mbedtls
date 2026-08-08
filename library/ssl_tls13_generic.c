@@ -1771,4 +1771,76 @@ int mbedtls_ssl_tls13_write_record_size_limit_ext(mbedtls_ssl_context *ssl,
 
 #endif /* MBEDTLS_SSL_RECORD_SIZE_LIMIT */
 
+static int ssl_tls13_set_peer_quic_transport_params(
+    mbedtls_ssl_context *ssl,
+    const unsigned char *params,
+    size_t params_len)
+{
+    unsigned char *new_params = NULL;
+
+    if (params_len > MBEDTLS_SSL_MAX_ALPN_LIST_LEN) {
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    }
+
+    new_params = mbedtls_calloc(1, params_len != 0 ? params_len : 1);
+    if (new_params == NULL) {
+        return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+    }
+
+    if (params_len != 0) {
+        memcpy(new_params, params, params_len);
+    }
+
+    mbedtls_free(ssl->peer_quic_transport_params);
+    ssl->peer_quic_transport_params = new_params;
+    ssl->peer_quic_transport_params_len = params_len;
+
+    return 0;
+}
+
+int mbedtls_ssl_tls13_parse_quic_transport_params_ext(
+    mbedtls_ssl_context *ssl,
+    const unsigned char *buf,
+    const unsigned char *end)
+{
+    return ssl_tls13_set_peer_quic_transport_params(
+        ssl, buf, (size_t) (end - buf));
+}
+
+int mbedtls_ssl_tls13_write_quic_transport_params_ext(
+    mbedtls_ssl_context *ssl,
+    unsigned char *buf,
+    const unsigned char *end,
+    size_t *out_len)
+{
+    unsigned char *p = buf;
+    size_t params_len = ssl->own_quic_transport_params_len;
+
+    *out_len = 0;
+
+    if (ssl->own_quic_transport_params == NULL) {
+        return 0;
+    }
+
+    MBEDTLS_SSL_CHK_BUF_PTR(p, end, 4 + params_len);
+    MBEDTLS_PUT_UINT16_BE(MBEDTLS_TLS_EXT_QUIC_TRANSPORT_PARAMETERS, p, 0);
+    MBEDTLS_PUT_UINT16_BE(params_len, p, 2);
+    p += 4;
+
+    if (params_len != 0) {
+        memcpy(p, ssl->own_quic_transport_params, params_len);
+    }
+    p += params_len;
+
+    mbedtls_ssl_tls13_set_hs_sent_ext_mask(
+        ssl, MBEDTLS_TLS_EXT_QUIC_TRANSPORT_PARAMETERS);
+
+    *out_len = p - buf;
+
+    MBEDTLS_SSL_DEBUG_BUF(4, "quic_transport_parameters extension",
+                          buf, *out_len);
+
+    return 0;
+}
+
 #endif /* MBEDTLS_SSL_TLS_C && MBEDTLS_SSL_PROTO_TLS1_3 */

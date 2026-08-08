@@ -1651,6 +1651,19 @@ static int ssl_tls13_parse_client_hello(mbedtls_ssl_context *ssl,
                 break;
 #endif /* MBEDTLS_SSL_RECORD_SIZE_LIMIT */
 
+            case MBEDTLS_TLS_EXT_QUIC_TRANSPORT_PARAMETERS:
+                MBEDTLS_SSL_DEBUG_MSG(
+                    3, ("found quic_transport_parameters extension"));
+
+                ret = mbedtls_ssl_tls13_parse_quic_transport_params_ext(
+                    ssl, p, extension_data_end);
+                if (ret != 0) {
+                    MBEDTLS_SSL_DEBUG_RET(
+                        1, ("mbedtls_ssl_tls13_parse_quic_transport_params_ext"), ret);
+                    return ret;
+                }
+                break;
+
             default:
                 MBEDTLS_SSL_PRINT_EXT(
                     3, MBEDTLS_SSL_HS_CLIENT_HELLO,
@@ -2579,6 +2592,16 @@ static int ssl_tls13_write_encrypted_extensions_body(mbedtls_ssl_context *ssl,
         p += output_len;
     }
 #endif
+
+    if (ssl->handshake->received_extensions &
+        MBEDTLS_SSL_EXT_MASK(QUIC_TRANSPORT_PARAMETERS)) {
+        ret = mbedtls_ssl_tls13_write_quic_transport_params_ext(
+            ssl, p, end, &output_len);
+        if (ret != 0) {
+            return ret;
+        }
+        p += output_len;
+    }
 
     extensions_len = (p - p_extensions_len) - 2;
     MBEDTLS_PUT_UINT16_BE(extensions_len, p_extensions_len, 0);

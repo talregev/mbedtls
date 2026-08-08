@@ -623,6 +623,8 @@
 
 #define MBEDTLS_TLS_EXT_CID                         54 /* RFC 9146 DTLS 1.2 CID */
 
+#define MBEDTLS_TLS_EXT_QUIC_TRANSPORT_PARAMETERS  57 /* RFC 9001 QUIC */
+
 #define MBEDTLS_TLS_EXT_ECJPAKE_KKPP               256 /* experimental */
 
 #define MBEDTLS_TLS_EXT_RENEGOTIATION_INFO      0xFF01
@@ -1820,6 +1822,13 @@ struct mbedtls_ssl_context {
     const char *MBEDTLS_PRIVATE(alpn_chosen);    /*!<  negotiated protocol                   */
 #endif /* MBEDTLS_SSL_ALPN */
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    unsigned char *MBEDTLS_PRIVATE(own_quic_transport_params);
+    size_t MBEDTLS_PRIVATE(own_quic_transport_params_len);
+    unsigned char *MBEDTLS_PRIVATE(peer_quic_transport_params);
+    size_t MBEDTLS_PRIVATE(peer_quic_transport_params_len);
+#endif /* MBEDTLS_SSL_PROTO_TLS1_3 */
+
 #if defined(MBEDTLS_SSL_DTLS_SRTP)
     /*
      * use_srtp extension
@@ -2173,6 +2182,56 @@ void mbedtls_ssl_set_bio(mbedtls_ssl_context *ssl,
                          mbedtls_ssl_send_t *f_send,
                          mbedtls_ssl_recv_t *f_recv,
                          mbedtls_ssl_recv_timeout_t *f_recv_timeout);
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+/**
+ * \brief          Set the QUIC transport parameters to send in the TLS 1.3
+ *                 quic_transport_parameters extension.
+ *
+ *                 Calling this function with \p params set to \c NULL and
+ *                 \p params_len set to 0 clears any previously configured
+ *                 QUIC transport parameters. The input bytes are copied.
+ *                 To send an empty extension, pass a non-\c NULL \p params
+ *                 pointer and set \p params_len to 0.
+ *
+ * \param ssl      SSL context.
+ * \param params   Buffer holding the encoded QUIC transport parameters.
+ *                 This may be \c NULL if \p params_len is 0.
+ * \param params_len
+ *                 Length of \p params in bytes. This must not exceed 65535.
+ *
+ * \return         \c 0 on success.
+ * \return         #MBEDTLS_ERR_SSL_BAD_INPUT_DATA if \p ssl is \c NULL,
+ *                 \p params is \c NULL while \p params_len is nonzero, or
+ *                 \p params_len is too large for a TLS extension.
+ * \return         #MBEDTLS_ERR_SSL_ALLOC_FAILED on allocation failure.
+ */
+int mbedtls_ssl_set_quic_transport_params(
+    mbedtls_ssl_context *ssl,
+    const unsigned char *params,
+    size_t params_len);
+
+/**
+ * \brief          Get the QUIC transport parameters received from the peer.
+ *
+ *                 The returned pointer is owned by the SSL context and remains
+ *                 valid until mbedtls_ssl_session_reset() or
+ *                 mbedtls_ssl_free() is called on \p ssl.
+ *
+ * \param ssl      SSL context.
+ * \param params   On success, receives a pointer to the encoded peer QUIC
+ *                 transport parameters, or \c NULL if none have been received.
+ * \param params_len
+ *                 On success, receives the length of \p params in bytes.
+ *
+ * \return         \c 0 on success.
+ * \return         #MBEDTLS_ERR_SSL_BAD_INPUT_DATA if an argument is \c NULL.
+ */
+int mbedtls_ssl_get_peer_quic_transport_params(
+    const mbedtls_ssl_context *ssl,
+    const unsigned char **params,
+    size_t *params_len);
+#endif /* MBEDTLS_SSL_PROTO_TLS1_3 */
 
 #if defined(MBEDTLS_SSL_PROTO_DTLS)
 

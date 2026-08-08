@@ -31,6 +31,11 @@
 #include "mbedtls/psa_util.h"
 #include "psa/crypto.h"
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+static void ssl_free_quic_transport_params(
+    unsigned char **params, size_t *params_len);
+#endif
+
 #if defined(MBEDTLS_X509_CRT_PARSE_C)
 #include "mbedtls/oid.h"
 #endif
@@ -594,6 +599,9 @@ uint32_t mbedtls_ssl_get_extension_id(unsigned int extension_type)
         case MBEDTLS_TLS_EXT_RECORD_SIZE_LIMIT:
             return MBEDTLS_SSL_EXT_ID_RECORD_SIZE_LIMIT;
 
+        case MBEDTLS_TLS_EXT_QUIC_TRANSPORT_PARAMETERS:
+            return MBEDTLS_SSL_EXT_ID_QUIC_TRANSPORT_PARAMETERS;
+
         case MBEDTLS_TLS_EXT_SESSION_TICKET:
             return MBEDTLS_SSL_EXT_ID_SESSION_TICKET;
 
@@ -637,7 +645,8 @@ static const char *extension_name_table[] = {
     [MBEDTLS_SSL_EXT_ID_ENCRYPT_THEN_MAC] = "encrypt_then_mac",
     [MBEDTLS_SSL_EXT_ID_EXTENDED_MASTER_SECRET] = "extended_master_secret",
     [MBEDTLS_SSL_EXT_ID_SESSION_TICKET] = "session_ticket",
-    [MBEDTLS_SSL_EXT_ID_RECORD_SIZE_LIMIT] = "record_size_limit"
+    [MBEDTLS_SSL_EXT_ID_RECORD_SIZE_LIMIT] = "record_size_limit",
+    [MBEDTLS_SSL_EXT_ID_QUIC_TRANSPORT_PARAMETERS] = "quic_transport_parameters"
 };
 
 static const unsigned int extension_type_table[] = {
@@ -669,7 +678,9 @@ static const unsigned int extension_type_table[] = {
     [MBEDTLS_SSL_EXT_ID_ENCRYPT_THEN_MAC] = MBEDTLS_TLS_EXT_ENCRYPT_THEN_MAC,
     [MBEDTLS_SSL_EXT_ID_EXTENDED_MASTER_SECRET] = MBEDTLS_TLS_EXT_EXTENDED_MASTER_SECRET,
     [MBEDTLS_SSL_EXT_ID_SESSION_TICKET] = MBEDTLS_TLS_EXT_SESSION_TICKET,
-    [MBEDTLS_SSL_EXT_ID_RECORD_SIZE_LIMIT] = MBEDTLS_TLS_EXT_RECORD_SIZE_LIMIT
+    [MBEDTLS_SSL_EXT_ID_RECORD_SIZE_LIMIT] = MBEDTLS_TLS_EXT_RECORD_SIZE_LIMIT,
+    [MBEDTLS_SSL_EXT_ID_QUIC_TRANSPORT_PARAMETERS] =
+        MBEDTLS_TLS_EXT_QUIC_TRANSPORT_PARAMETERS
 };
 
 const char *mbedtls_ssl_get_extension_name(unsigned int extension_type)
@@ -1384,6 +1395,12 @@ int mbedtls_ssl_session_reset_int(mbedtls_ssl_context *ssl, int partial)
 
 #if defined(MBEDTLS_SSL_ALPN)
     ssl->alpn_chosen = NULL;
+#endif
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    ssl_free_quic_transport_params(
+        &ssl->peer_quic_transport_params,
+        &ssl->peer_quic_transport_params_len);
 #endif
 
 #if defined(MBEDTLS_SSL_DTLS_SRTP)
@@ -2553,6 +2570,78 @@ const char *mbedtls_ssl_get_alpn_protocol(const mbedtls_ssl_context *ssl)
     return ssl->alpn_chosen;
 }
 #endif /* MBEDTLS_SSL_ALPN */
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+static void ssl_free_quic_transport_params(
+    unsigned char **params, size_t *params_len)
+{
+    mbedtls_free(*params);
+    *params = NULL;
+    *params_len = 0;
+}
+
+static int ssl_copy_quic_transport_params(
+    unsigned char **dst, size_t *dst_len,
+    const unsigned char *src, size_t src_len)
+{
+    unsigned char *new_params = NULL;
+
+    if (src == NULL && src_len != 0) {
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    }
+
+    if (src_len > MBEDTLS_SSL_MAX_ALPN_LIST_LEN) {
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    }
+
+    if (src != NULL) {
+        new_params = mbedtls_calloc(1, src_len != 0 ? src_len : 1);
+        if (new_params == NULL) {
+            return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+        }
+
+        if (src_len != 0) {
+            memcpy(new_params, src, src_len);
+        }
+    }
+
+    ssl_free_quic_transport_params(dst, dst_len);
+    *dst = new_params;
+    *dst_len = src_len;
+
+    return 0;
+}
+
+int mbedtls_ssl_set_quic_transport_params(
+    mbedtls_ssl_context *ssl,
+    const unsigned char *params,
+    size_t params_len)
+{
+    if (ssl == NULL) {
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    }
+
+    return ssl_copy_quic_transport_params(
+        &ssl->own_quic_transport_params,
+        &ssl->own_quic_transport_params_len,
+        params, params_len);
+}
+
+int mbedtls_ssl_get_peer_quic_transport_params(
+    const mbedtls_ssl_context *ssl,
+    const unsigned char **params,
+    size_t *params_len)
+{
+    if (ssl == NULL || params == NULL || params_len == NULL) {
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    }
+
+    *params = ssl->peer_quic_transport_params;
+    *params_len = ssl->peer_quic_transport_params_len;
+
+    return 0;
+}
+#endif /* MBEDTLS_SSL_PROTO_TLS1_3 */
 
 #if defined(MBEDTLS_SSL_DTLS_SRTP)
 void mbedtls_ssl_conf_srtp_mki_value_supported(mbedtls_ssl_config *conf,
@@ -5238,6 +5327,15 @@ void mbedtls_ssl_free(mbedtls_ssl_context *ssl)
 
 #if defined(MBEDTLS_X509_CRT_PARSE_C)
     mbedtls_ssl_free_hostname(ssl);
+#endif
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    ssl_free_quic_transport_params(
+        &ssl->own_quic_transport_params,
+        &ssl->own_quic_transport_params_len);
+    ssl_free_quic_transport_params(
+        &ssl->peer_quic_transport_params,
+        &ssl->peer_quic_transport_params_len);
 #endif
 
 #if defined(MBEDTLS_SSL_DTLS_HELLO_VERIFY) && defined(MBEDTLS_SSL_SRV_C)

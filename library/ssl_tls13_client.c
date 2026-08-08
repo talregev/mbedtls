@@ -1173,6 +1173,13 @@ int mbedtls_ssl_tls13_write_client_hello_exts(mbedtls_ssl_context *ssl,
     p += ext_len;
 #endif
 
+    ret = mbedtls_ssl_tls13_write_quic_transport_params_ext(
+        ssl, p, end, &ext_len);
+    if (ret != 0) {
+        return ret;
+    }
+    p += ext_len;
+
 #if defined(MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_SOME_EPHEMERAL_ENABLED)
     if (mbedtls_ssl_conf_tls13_is_some_ephemeral_enabled(ssl)) {
         ret = ssl_tls13_write_key_share_ext(ssl, p, end, &ext_len);
@@ -2161,6 +2168,19 @@ static int ssl_tls13_parse_encrypted_extensions(mbedtls_ssl_context *ssl,
                 }
                 break;
 #endif /* MBEDTLS_SSL_RECORD_SIZE_LIMIT */
+
+            case MBEDTLS_TLS_EXT_QUIC_TRANSPORT_PARAMETERS:
+                MBEDTLS_SSL_DEBUG_MSG(
+                    3, ("found quic_transport_parameters extension"));
+
+                ret = mbedtls_ssl_tls13_parse_quic_transport_params_ext(
+                    ssl, p, p + extension_data_len);
+                if (ret != 0) {
+                    MBEDTLS_SSL_DEBUG_RET(
+                        1, ("mbedtls_ssl_tls13_parse_quic_transport_params_ext"), ret);
+                    return ret;
+                }
+                break;
 
             default:
                 MBEDTLS_SSL_PRINT_EXT(

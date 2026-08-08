@@ -1,0 +1,3 @@
+API changes
+   * Add APIs to send and receive the TLS 1.3 QUIC transport parameters
+     extension. Fixes #4731.
