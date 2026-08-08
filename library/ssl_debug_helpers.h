@@ -30,6 +30,11 @@ const char *mbedtls_tls_prf_types_str(mbedtls_tls_prf_types in);
 
 const char *mbedtls_ssl_key_export_type_str(mbedtls_ssl_key_export_type in);
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+const char *mbedtls_ssl_quic_encryption_level_str(
+    mbedtls_ssl_quic_encryption_level in);
+#endif
+
 const char *mbedtls_ssl_sig_alg_to_str(uint16_t in);
 
 const char *mbedtls_ssl_named_group_to_str(uint16_t in);

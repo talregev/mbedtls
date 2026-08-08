@@ -2062,6 +2062,13 @@ int mbedtls_ssl_flush_output(mbedtls_ssl_context *ssl)
 
     MBEDTLS_SSL_DEBUG_MSG(2, ("=> flush output"));
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    if (mbedtls_ssl_quic_is_enabled(ssl)) {
+        ret = ssl->quic_method->flush_flight(ssl->quic_ctx);
+        return ret == 0 ? 0 : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
+#endif
+
     if (ssl->f_send == NULL) {
         MBEDTLS_SSL_DEBUG_MSG(1, ("Bad usage of mbedtls_ssl_set_bio() "));
         return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
@@ -2593,6 +2600,12 @@ int mbedtls_ssl_write_handshake_msg_ext(mbedtls_ssl_context *ssl,
             }
         }
     }
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    if (mbedtls_ssl_quic_is_enabled(ssl)) {
+        return mbedtls_ssl_quic_write_message(ssl, force_flush);
+    }
+#endif
 
     /* Either send now, or just save to be sent (and resent) later */
 #if defined(MBEDTLS_SSL_PROTO_DTLS)
@@ -4032,6 +4045,189 @@ static int ssl_get_next_record(mbedtls_ssl_context *ssl);
 MBEDTLS_CHECK_RETURN_CRITICAL
 static int ssl_record_is_in_progress(mbedtls_ssl_context *ssl);
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+int mbedtls_ssl_quic_is_enabled(const mbedtls_ssl_context *ssl)
+{
+    return ssl != NULL && ssl->quic_method != NULL;
+}
+
+static mbedtls_ssl_quic_encryption_level
+ssl_quic_level_from_state(const mbedtls_ssl_context *ssl)
+{
+    switch (ssl->state) {
+        case MBEDTLS_SSL_HELLO_REQUEST:
+        case MBEDTLS_SSL_CLIENT_HELLO:
+        case MBEDTLS_SSL_SERVER_HELLO:
+        case MBEDTLS_SSL_HELLO_RETRY_REQUEST:
+        case MBEDTLS_SSL_CLIENT_CCS_AFTER_CLIENT_HELLO:
+        case MBEDTLS_SSL_SERVER_CCS_AFTER_HELLO_RETRY_REQUEST:
+            return MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL;
+
+        case MBEDTLS_SSL_HANDSHAKE_OVER:
+        case MBEDTLS_SSL_TLS1_3_NEW_SESSION_TICKET:
+        case MBEDTLS_SSL_TLS1_3_NEW_SESSION_TICKET_FLUSH:
+            return MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_APPLICATION;
+
+        default:
+            return MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE;
+    }
+}
+
+static mbedtls_ssl_quic_encryption_level
+ssl_quic_level_from_hs_type(const mbedtls_ssl_context *ssl,
+                            unsigned char hs_type)
+{
+    (void) ssl;
+
+    switch (hs_type) {
+        case MBEDTLS_SSL_HS_CLIENT_HELLO:
+        case MBEDTLS_SSL_HS_SERVER_HELLO:
+            return MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL;
+
+        case MBEDTLS_SSL_HS_NEW_SESSION_TICKET:
+            return MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_APPLICATION;
+
+        default:
+            return MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE;
+    }
+}
+
+static void ssl_quic_consume_data(mbedtls_ssl_context *ssl, size_t level,
+                                  size_t datalen)
+{
+    if (datalen == ssl->quic_buf_len[level]) {
+        ssl->quic_buf_len[level] = 0;
+        return;
+    }
+
+    memmove(ssl->quic_buf[level], ssl->quic_buf[level] + datalen,
+            ssl->quic_buf_len[level] - datalen);
+    ssl->quic_buf_len[level] -= datalen;
+}
+
+int mbedtls_ssl_quic_read_message(mbedtls_ssl_context *ssl)
+{
+    mbedtls_ssl_quic_encryption_level level =
+        ssl_quic_level_from_state(ssl);
+    size_t level_id = (size_t) level;
+    unsigned char *buf = ssl->quic_buf[level_id];
+    size_t buflen = ssl->quic_buf_len[level_id];
+    size_t hs_len;
+
+    if (buflen < 4) {
+        return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+
+    hs_len = 4 + MBEDTLS_GET_UINT24_BE(buf, 1);
+    if (hs_len > MBEDTLS_SSL_IN_CONTENT_LEN) {
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    }
+
+    if (buflen < hs_len) {
+        return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+
+    ssl->in_msgtype = MBEDTLS_SSL_MSG_HANDSHAKE;
+    ssl->in_msglen = hs_len;
+    ssl->in_hslen = 0;
+    memcpy(ssl->in_msg, buf, hs_len);
+
+    ssl_quic_consume_data(ssl, level_id, hs_len);
+
+    return 0;
+}
+
+int mbedtls_ssl_quic_write_message(mbedtls_ssl_context *ssl, int force_flush)
+{
+    int ret;
+    unsigned char hs_type = ssl->out_msg[0];
+    mbedtls_ssl_quic_encryption_level level;
+
+    if (ssl->out_msgtype == MBEDTLS_SSL_MSG_CHANGE_CIPHER_SPEC) {
+        return 0;
+    }
+
+    level = ssl_quic_level_from_hs_type(ssl, hs_type);
+    ret = ssl->quic_method->add_handshake_data(
+        ssl->quic_ctx, level, ssl->out_msg, ssl->out_msglen);
+    if (ret != 0) {
+        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
+
+    if (force_flush) {
+        ret = ssl->quic_method->flush_flight(ssl->quic_ctx);
+        if (ret != 0) {
+            return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+        }
+    }
+
+    return 0;
+}
+
+int mbedtls_ssl_quic_send_alert(mbedtls_ssl_context *ssl,
+                                unsigned char alert)
+{
+    int ret = ssl->quic_method->send_alert(
+        ssl->quic_ctx, ssl_quic_level_from_state(ssl), alert);
+
+    return ret == 0 ? 0 : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+}
+
+int mbedtls_ssl_quic_export_secret(mbedtls_ssl_context *ssl,
+                                   mbedtls_ssl_key_export_type type,
+                                   const unsigned char *secret,
+                                   size_t secret_len)
+{
+    mbedtls_ssl_quic_encryption_level level;
+    int write_secret;
+    int ret;
+
+    if (!mbedtls_ssl_quic_is_enabled(ssl)) {
+        return 0;
+    }
+
+    switch (type) {
+        case MBEDTLS_SSL_KEY_EXPORT_TLS1_3_CLIENT_EARLY_SECRET:
+            level = MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_EARLY_DATA;
+            write_secret = ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT;
+            break;
+
+        case MBEDTLS_SSL_KEY_EXPORT_TLS1_3_CLIENT_HANDSHAKE_TRAFFIC_SECRET:
+            level = MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE;
+            write_secret = ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT;
+            break;
+
+        case MBEDTLS_SSL_KEY_EXPORT_TLS1_3_SERVER_HANDSHAKE_TRAFFIC_SECRET:
+            level = MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE;
+            write_secret = ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER;
+            break;
+
+        case MBEDTLS_SSL_KEY_EXPORT_TLS1_3_CLIENT_APPLICATION_TRAFFIC_SECRET:
+            level = MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_APPLICATION;
+            write_secret = ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT;
+            break;
+
+        case MBEDTLS_SSL_KEY_EXPORT_TLS1_3_SERVER_APPLICATION_TRAFFIC_SECRET:
+            level = MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_APPLICATION;
+            write_secret = ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER;
+            break;
+
+        default:
+            return 0;
+    }
+
+    if (write_secret) {
+        ret = ssl->quic_method->set_write_secret(
+            ssl->quic_ctx, level, secret, secret_len);
+    } else {
+        ret = ssl->quic_method->set_read_secret(
+            ssl->quic_ctx, level, secret, secret_len);
+    }
+
+    return ret == 0 ? 0 : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+}
+#endif /* MBEDTLS_SSL_PROTO_TLS1_3 */
+
 int mbedtls_ssl_read_record(mbedtls_ssl_context *ssl,
                             unsigned update_hs_digest)
 {
@@ -4062,6 +4258,11 @@ int mbedtls_ssl_read_record(mbedtls_ssl_context *ssl,
 
 #endif /* MBEDTLS_SSL_PROTO_DTLS */
                 if (dtls_have_buffered == 0) {
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+                    if (mbedtls_ssl_quic_is_enabled(ssl)) {
+                        ret = mbedtls_ssl_quic_read_message(ssl);
+                    } else
+#endif
                     ret = ssl_get_next_record(ssl);
                     if (ret == MBEDTLS_ERR_SSL_CONTINUE_PROCESSING) {
                         continue;
@@ -5062,6 +5263,12 @@ int mbedtls_ssl_send_alert_message(mbedtls_ssl_context *ssl,
     ssl->out_msglen = 2;
     ssl->out_msg[0] = level;
     ssl->out_msg[1] = message;
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    if (mbedtls_ssl_quic_is_enabled(ssl)) {
+        return mbedtls_ssl_quic_send_alert(ssl, message);
+    }
+#endif
 
     if ((ret = mbedtls_ssl_write_record(ssl, SSL_FORCE_FLUSH)) != 0) {
         MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_write_record", ret);

@@ -183,6 +183,137 @@ static void pre_handshake_tweak_contexts(mbedtls_test_ssl_endpoint *client,
 }
 #endif
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3) && defined(MBEDTLS_SSL_CLI_C) && \
+    defined(MBEDTLS_SSL_SRV_C) && defined(MBEDTLS_SSL_HANDSHAKE_WITH_CERT_ENABLED)
+static const unsigned char quic_client_transport_params[] = {
+    0x00, 0x04, 0x01, 0x02, 0x03, 0x04
+};
+static const unsigned char quic_server_transport_params[] = {
+    0x00, 0x08, 0x05, 0x06, 0x07, 0x08
+};
+
+typedef struct {
+    int flush_flight_calls;
+    int saw_client_hello;
+    unsigned char client_hello_session_id_len;
+} quic_test_context;
+
+static void set_quic_transport_params(mbedtls_test_ssl_endpoint *client,
+                                      mbedtls_test_ssl_endpoint *server,
+                                      void *param)
+{
+    ((void) param);
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_transport_params(
+                   &client->ssl, quic_client_transport_params,
+                   sizeof(quic_client_transport_params)), 0);
+    TEST_EQUAL(mbedtls_ssl_set_quic_transport_params(
+                   &server->ssl, quic_server_transport_params,
+                   sizeof(quic_server_transport_params)), 0);
+
+exit:
+    return;
+}
+
+static void check_quic_transport_params(mbedtls_test_ssl_endpoint *client,
+                                        mbedtls_test_ssl_endpoint *server,
+                                        void *param)
+{
+    const unsigned char *params = NULL;
+    size_t params_len = 0;
+
+    ((void) param);
+
+    TEST_EQUAL(mbedtls_ssl_get_peer_quic_transport_params(
+                   &client->ssl, &params, &params_len), 0);
+    TEST_EQUAL(params_len, sizeof(quic_server_transport_params));
+    TEST_MEMORY_COMPARE(params, params_len,
+                        quic_server_transport_params,
+                        sizeof(quic_server_transport_params));
+
+    TEST_EQUAL(mbedtls_ssl_get_peer_quic_transport_params(
+                   &server->ssl, &params, &params_len), 0);
+    TEST_EQUAL(params_len, sizeof(quic_client_transport_params));
+    TEST_MEMORY_COMPARE(params, params_len,
+                        quic_client_transport_params,
+                        sizeof(quic_client_transport_params));
+
+exit:
+    return;
+}
+
+static int quic_set_read_secret(void *ctx,
+                                mbedtls_ssl_quic_encryption_level level,
+                                const unsigned char *secret,
+                                size_t secret_len)
+{
+    ((void) ctx);
+    ((void) level);
+    ((void) secret);
+    ((void) secret_len);
+
+    return 0;
+}
+
+static int quic_set_write_secret(void *ctx,
+                                 mbedtls_ssl_quic_encryption_level level,
+                                 const unsigned char *secret,
+                                 size_t secret_len)
+{
+    ((void) ctx);
+    ((void) level);
+    ((void) secret);
+    ((void) secret_len);
+
+    return 0;
+}
+
+static int quic_add_handshake_data(void *ctx,
+                                   mbedtls_ssl_quic_encryption_level level,
+                                   const unsigned char *buf,
+                                   size_t len)
+{
+    quic_test_context *quic_ctx = ctx;
+
+    ((void) level);
+
+    if (len > 38 && buf[0] == MBEDTLS_SSL_HS_CLIENT_HELLO) {
+        quic_ctx->saw_client_hello = 1;
+        quic_ctx->client_hello_session_id_len = buf[38];
+    }
+
+    return 0;
+}
+
+static int quic_flush_flight(void *ctx)
+{
+    quic_test_context *quic_ctx = ctx;
+
+    quic_ctx->flush_flight_calls++;
+
+    return 0;
+}
+
+static int quic_send_alert(void *ctx,
+                           mbedtls_ssl_quic_encryption_level level,
+                           unsigned char alert)
+{
+    ((void) ctx);
+    ((void) level);
+    ((void) alert);
+
+    return 0;
+}
+
+static const mbedtls_ssl_quic_method quic_method = {
+    quic_set_read_secret,
+    quic_set_write_secret,
+    quic_add_handshake_data,
+    quic_flush_flight,
+    quic_send_alert,
+};
+#endif
+
 #if defined(MBEDTLS_KEY_EXCHANGE_WITH_CERT_ENABLED) && \
     defined(MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH) && \
     defined(MBEDTLS_SSL_PROTO_TLS1_2) && \
@@ -3965,6 +4096,215 @@ exit:
 }
 /* END_CASE */
 
+/* BEGIN_CASE depends_on:MBEDTLS_SSL_PROTO_TLS1_3 */
+void quic_transport_params_api()
+{
+    unsigned char params[] = { 0x00, 0x04, 0x01, 0x02, 0x03, 0x04 };
+    const unsigned char *peer_params = (const unsigned char *) "";
+    size_t peer_params_len = 1;
+    mbedtls_ssl_context ssl;
+
+    mbedtls_ssl_init(&ssl);
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_transport_params(
+                   NULL, params, sizeof(params)),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+    TEST_EQUAL(mbedtls_ssl_set_quic_transport_params(
+                   &ssl, NULL, sizeof(params)),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+    TEST_EQUAL(mbedtls_ssl_set_quic_transport_params(
+                   &ssl, params, (size_t) MBEDTLS_SSL_MAX_ALPN_LIST_LEN + 1),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+
+    TEST_EQUAL(mbedtls_ssl_get_peer_quic_transport_params(
+                   NULL, &peer_params, &peer_params_len),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+    TEST_EQUAL(mbedtls_ssl_get_peer_quic_transport_params(
+                   &ssl, NULL, &peer_params_len),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+    TEST_EQUAL(mbedtls_ssl_get_peer_quic_transport_params(
+                   &ssl, &peer_params, NULL),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+
+    TEST_EQUAL(mbedtls_ssl_get_peer_quic_transport_params(
+                   &ssl, &peer_params, &peer_params_len), 0);
+    TEST_ASSERT(peer_params == NULL);
+    TEST_EQUAL(peer_params_len, 0);
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_transport_params(
+                   &ssl, params, sizeof(params)), 0);
+    TEST_EQUAL(ssl.own_quic_transport_params_len, sizeof(params));
+    TEST_MEMORY_COMPARE(ssl.own_quic_transport_params,
+                        ssl.own_quic_transport_params_len,
+                        params, sizeof(params));
+
+    params[0] ^= 0xff;
+    TEST_ASSERT(ssl.own_quic_transport_params[0] != params[0]);
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_transport_params(&ssl, params, 0), 0);
+    TEST_ASSERT(ssl.own_quic_transport_params != NULL);
+    TEST_EQUAL(ssl.own_quic_transport_params_len, 0);
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_transport_params(&ssl, NULL, 0), 0);
+    TEST_ASSERT(ssl.own_quic_transport_params == NULL);
+    TEST_EQUAL(ssl.own_quic_transport_params_len, 0);
+
+exit:
+    mbedtls_ssl_free(&ssl);
+}
+/* END_CASE */
+
+/* BEGIN_CASE depends_on:MBEDTLS_SSL_PROTO_TLS1_3:MBEDTLS_SSL_CLI_C */
+void quic_method_api()
+{
+    const unsigned char initial_data[] = { 0x01, 0x00, 0x00, 0x00 };
+    const unsigned char handshake_data_1[] = { 0x02, 0x00 };
+    const unsigned char handshake_data_2[] = { 0x00, 0x00 };
+    const unsigned char *handshake_data[] = {
+        handshake_data_1, handshake_data_2
+    };
+    const unsigned char expected_handshake_data[] = { 0x02, 0x00, 0x00, 0x00 };
+    quic_test_context quic_ctx = { 0 };
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_config conf;
+    mbedtls_ssl_quic_method invalid_method = quic_method;
+
+    mbedtls_ssl_init(&ssl);
+    mbedtls_ssl_config_init(&conf);
+    USE_PSA_INIT();
+
+    TEST_EQUAL(mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT,
+                                           MBEDTLS_SSL_TRANSPORT_STREAM,
+                                           MBEDTLS_SSL_PRESET_DEFAULT), 0);
+    TEST_EQUAL(mbedtls_ssl_setup(&ssl, &conf), 0);
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_method(NULL, &quic_method, &quic_ctx),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+
+    invalid_method.add_handshake_data = NULL;
+    TEST_EQUAL(mbedtls_ssl_set_quic_method(&ssl, &invalid_method, &quic_ctx),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+
+    TEST_EQUAL(mbedtls_ssl_provide_quic_data(
+                   &ssl, MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL,
+                   initial_data, sizeof(initial_data)),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_method(&ssl, &quic_method, &quic_ctx), 0);
+    TEST_ASSERT(ssl.quic_method == &quic_method);
+    TEST_ASSERT(ssl.quic_ctx == &quic_ctx);
+    TEST_EQUAL(mbedtls_ssl_handshake_step(&ssl), 0);
+    TEST_EQUAL(quic_ctx.flush_flight_calls, 1);
+    TEST_EQUAL(mbedtls_ssl_handshake_step(&ssl), 0);
+    TEST_EQUAL(quic_ctx.flush_flight_calls, 2);
+    TEST_EQUAL(quic_ctx.saw_client_hello, 1);
+    TEST_EQUAL(quic_ctx.client_hello_session_id_len, 0);
+    ssl.session_negotiate->ciphersuite = MBEDTLS_TLS1_3_AES_128_GCM_SHA256;
+    TEST_EQUAL(mbedtls_ssl_get_ciphersuite_id_from_ssl(&ssl),
+               MBEDTLS_TLS1_3_AES_128_GCM_SHA256);
+    ssl.handshake->ciphersuite_info = mbedtls_ssl_ciphersuite_from_id(
+        MBEDTLS_TLS1_3_AES_256_GCM_SHA384);
+    TEST_EQUAL(mbedtls_ssl_get_ciphersuite_id_from_ssl(&ssl),
+               MBEDTLS_TLS1_3_AES_256_GCM_SHA384);
+
+    TEST_EQUAL(mbedtls_ssl_provide_quic_data(
+                   &ssl,
+                   MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_APPLICATION + 1,
+                   initial_data, sizeof(initial_data)),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+    TEST_EQUAL(mbedtls_ssl_provide_quic_data(
+                   &ssl, MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL,
+                   NULL, sizeof(initial_data)),
+               MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+
+    TEST_EQUAL(mbedtls_ssl_provide_quic_data(
+                   &ssl, MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL,
+                   NULL, 0), 0);
+    TEST_ASSERT(ssl.quic_buf[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL] ==
+                NULL);
+
+    TEST_EQUAL(mbedtls_ssl_provide_quic_data(
+                   &ssl, MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL,
+                   initial_data, sizeof(initial_data)), 0);
+    TEST_EQUAL(ssl.quic_buf_len[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL],
+               sizeof(initial_data));
+    TEST_MEMORY_COMPARE(
+        ssl.quic_buf[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL],
+        ssl.quic_buf_len[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL],
+        initial_data, sizeof(initial_data));
+
+    TEST_EQUAL(mbedtls_ssl_provide_quic_data(
+                   &ssl, MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE,
+                   handshake_data[0], sizeof(handshake_data_1)), 0);
+    TEST_EQUAL(mbedtls_ssl_provide_quic_data(
+                   &ssl, MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE,
+                   handshake_data[1], sizeof(handshake_data_2)), 0);
+    TEST_EQUAL(ssl.quic_buf_len[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE],
+               sizeof(expected_handshake_data));
+    TEST_MEMORY_COMPARE(
+        ssl.quic_buf[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE],
+        ssl.quic_buf_len[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE],
+        expected_handshake_data, sizeof(expected_handshake_data));
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_method(&ssl, NULL, NULL), 0);
+    TEST_ASSERT(ssl.quic_method == NULL);
+    TEST_ASSERT(ssl.quic_ctx == NULL);
+    TEST_ASSERT(ssl.quic_buf[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL] ==
+                NULL);
+    TEST_EQUAL(ssl.quic_buf_len[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL], 0);
+    TEST_ASSERT(ssl.quic_buf[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE] ==
+                NULL);
+    TEST_EQUAL(ssl.quic_buf_len[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE],
+               0);
+
+    TEST_EQUAL(mbedtls_ssl_set_quic_method(&ssl, &quic_method, &quic_ctx), 0);
+    TEST_EQUAL(mbedtls_ssl_provide_quic_data(
+                   &ssl, MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE,
+                   handshake_data[0], sizeof(handshake_data_1)), 0);
+    TEST_EQUAL(mbedtls_ssl_session_reset(&ssl), 0);
+    TEST_ASSERT(ssl.quic_buf[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE] ==
+                NULL);
+    TEST_EQUAL(ssl.quic_buf_len[MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE],
+               0);
+
+exit:
+    mbedtls_ssl_free(&ssl);
+    mbedtls_ssl_config_free(&conf);
+    USE_PSA_DONE();
+}
+/* END_CASE */
+
+/* BEGIN_CASE depends_on:MBEDTLS_SSL_PROTO_TLS1_3:MBEDTLS_CHACHA20_C */
+void quic_chacha20_hp_mask()
+{
+    const unsigned char key[32] = {
+        0x25, 0xa2, 0x82, 0xb9, 0xe8, 0x2f, 0x06, 0xf2,
+        0x1f, 0x48, 0x89, 0x17, 0xa4, 0xfc, 0x8f, 0x1b,
+        0x73, 0x57, 0x36, 0x85, 0x60, 0x85, 0x97, 0xd0,
+        0xef, 0xcb, 0x07, 0x6b, 0x0a, 0xb7, 0xa7, 0xa4
+    };
+    const unsigned char sample[16] = {
+        0x5e, 0x5c, 0xd5, 0x5c, 0x41, 0xf6, 0x90, 0x80,
+        0x57, 0x5d, 0x79, 0x99, 0xc2, 0x5a, 0x5b, 0xfb
+    };
+    const unsigned char expected_mask[5] = {
+        0xae, 0xfe, 0xfe, 0x7d, 0x03
+    };
+    unsigned char mask[5];
+
+    TEST_EQUAL(mbedtls_ssl_quic_generate_chacha20_hp_mask(
+                   key, sample, mask), 0);
+    TEST_MEMORY_COMPARE(mask, sizeof(mask),
+                        expected_mask, sizeof(expected_mask));
+    TEST_EQUAL(mbedtls_ssl_quic_generate_chacha20_hp_mask(
+                   NULL, sample, mask), MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+    TEST_EQUAL(mbedtls_ssl_quic_generate_chacha20_hp_mask(
+                   key, NULL, mask), MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+    TEST_EQUAL(mbedtls_ssl_quic_generate_chacha20_hp_mask(
+                   key, sample, NULL), MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
+}
+/* END_CASE */
+
 /* BEGIN_CASE */
 void conf_group()
 {
@@ -4061,6 +4401,24 @@ void test_mbedtls_tls_id_group_name_table(int group_id, char *group_name)
 #endif /* MBEDTLS_DEBUG_C */
 
 exit:;
+}
+/* END_CASE */
+
+/* BEGIN_CASE depends_on:MBEDTLS_SSL_PROTO_TLS1_3:MBEDTLS_SSL_CLI_C:MBEDTLS_SSL_SRV_C:MBEDTLS_SSL_HANDSHAKE_WITH_CERT_ENABLED:PSA_HAVE_ALG_SOME_RSA_SIGN:PSA_WANT_ECC_SECP_R1_384:PSA_WANT_ALG_SHA_256:PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY:MBEDTLS_CAN_HANDLE_RSA_TEST_KEY */
+void handshake_quic_transport_params()
+{
+    mbedtls_test_handshake_test_options options;
+    mbedtls_test_init_handshake_options(&options);
+
+    options.pre_handshake_fun = set_quic_transport_params;
+    options.post_handshake_fun = check_quic_transport_params;
+
+    mbedtls_test_ssl_perform_handshake(&options);
+
+    goto exit;
+
+exit:
+    mbedtls_test_free_handshake_options(&options);
 }
 /* END_CASE */
 

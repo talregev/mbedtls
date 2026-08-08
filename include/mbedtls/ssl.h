@@ -623,6 +623,8 @@
 
 #define MBEDTLS_TLS_EXT_CID                         54 /* RFC 9146 DTLS 1.2 CID */
 
+#define MBEDTLS_TLS_EXT_QUIC_TRANSPORT_PARAMETERS  57 /* RFC 9001 QUIC */
+
 #define MBEDTLS_TLS_EXT_ECJPAKE_KKPP               256 /* experimental */
 
 #define MBEDTLS_TLS_EXT_RENEGOTIATION_INFO      0xFF01
@@ -1294,6 +1296,34 @@ typedef void mbedtls_ssl_export_keys_t(void *p_expkey,
                                        const unsigned char server_random[32],
                                        mbedtls_tls_prf_types tls_prf_type);
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+typedef enum {
+    MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_INITIAL = 0,
+    MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_EARLY_DATA,
+    MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_HANDSHAKE,
+    MBEDTLS_SSL_QUIC_ENCRYPTION_LEVEL_APPLICATION
+} mbedtls_ssl_quic_encryption_level;
+
+typedef struct mbedtls_ssl_quic_method {
+    int (*set_read_secret)(void *ctx,
+                           mbedtls_ssl_quic_encryption_level level,
+                           const unsigned char *secret,
+                           size_t secret_len);
+    int (*set_write_secret)(void *ctx,
+                            mbedtls_ssl_quic_encryption_level level,
+                            const unsigned char *secret,
+                            size_t secret_len);
+    int (*add_handshake_data)(void *ctx,
+                              mbedtls_ssl_quic_encryption_level level,
+                              const unsigned char *data,
+                              size_t data_len);
+    int (*flush_flight)(void *ctx);
+    int (*send_alert)(void *ctx,
+                      mbedtls_ssl_quic_encryption_level level,
+                      unsigned char alert);
+} mbedtls_ssl_quic_method;
+#endif /* MBEDTLS_SSL_PROTO_TLS1_3 */
+
 #if defined(MBEDTLS_SSL_SRV_C)
 /**
  * \brief           Callback type: generic handshake callback
@@ -1820,6 +1850,18 @@ struct mbedtls_ssl_context {
     const char *MBEDTLS_PRIVATE(alpn_chosen);    /*!<  negotiated protocol                   */
 #endif /* MBEDTLS_SSL_ALPN */
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    const mbedtls_ssl_quic_method *MBEDTLS_PRIVATE(quic_method);
+    void *MBEDTLS_PRIVATE(quic_ctx);
+    unsigned char *MBEDTLS_PRIVATE(quic_buf)[4];
+    size_t MBEDTLS_PRIVATE(quic_buf_len)[4];
+    size_t MBEDTLS_PRIVATE(quic_buf_cap)[4];
+    unsigned char *MBEDTLS_PRIVATE(own_quic_transport_params);
+    size_t MBEDTLS_PRIVATE(own_quic_transport_params_len);
+    unsigned char *MBEDTLS_PRIVATE(peer_quic_transport_params);
+    size_t MBEDTLS_PRIVATE(peer_quic_transport_params_len);
+#endif /* MBEDTLS_SSL_PROTO_TLS1_3 */
+
 #if defined(MBEDTLS_SSL_DTLS_SRTP)
     /*
      * use_srtp extension
@@ -2173,6 +2215,120 @@ void mbedtls_ssl_set_bio(mbedtls_ssl_context *ssl,
                          mbedtls_ssl_send_t *f_send,
                          mbedtls_ssl_recv_t *f_recv,
                          mbedtls_ssl_recv_timeout_t *f_recv_timeout);
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+/**
+ * \brief          Configure callbacks for TLS 1.3 QUIC mode.
+ *
+ *                 In QUIC mode, Mbed TLS processes TLS 1.3 handshake
+ *                 messages but does not read or write TLS records for
+ *                 handshake data. The application passes incoming CRYPTO
+ *                 stream bytes with mbedtls_ssl_provide_quic_data(), and
+ *                 receives outgoing handshake bytes and traffic secrets
+ *                 through \p quic_method.
+ *
+ * \param ssl      SSL context.
+ * \param quic_method
+ *                 QUIC callbacks. Passing \c NULL disables QUIC mode.
+ * \param quic_ctx Opaque context passed to \p quic_method callbacks.
+ *
+ * \return         \c 0 on success.
+ * \return         #MBEDTLS_ERR_SSL_BAD_INPUT_DATA if \p ssl is \c NULL or
+ *                 \p quic_method does not provide all required callbacks.
+ */
+int mbedtls_ssl_set_quic_method(
+    mbedtls_ssl_context *ssl,
+    const mbedtls_ssl_quic_method *quic_method,
+    void *quic_ctx);
+
+/**
+ * \brief          Provide CRYPTO stream data for QUIC mode.
+ *
+ * \param ssl      SSL context.
+ * \param level    QUIC encryption level of \p data.
+ * \param data     Incoming CRYPTO stream bytes.
+ * \param data_len Length of \p data in bytes.
+ *
+ * \return         \c 0 on success.
+ * \return         #MBEDTLS_ERR_SSL_BAD_INPUT_DATA for invalid arguments.
+ * \return         #MBEDTLS_ERR_SSL_ALLOC_FAILED on allocation failure.
+ */
+int mbedtls_ssl_provide_quic_data(
+    mbedtls_ssl_context *ssl,
+    mbedtls_ssl_quic_encryption_level level,
+    const unsigned char *data,
+    size_t data_len);
+
+/**
+ * \brief          Generate a QUIC ChaCha20 header protection mask.
+ *
+ *                 This function implements the header protection operation
+ *                 from RFC 9001, Section 5.4.4. The first four bytes of
+ *                 \p sample are interpreted as a little-endian block counter,
+ *                 and the remaining 12 bytes are used as the nonce.
+ *
+ * \param key      The 32-byte QUIC header protection key.
+ * \param sample   The 16-byte sample from the protected packet.
+ * \param mask     The buffer to receive the 5-byte header protection mask.
+ *
+ * \return         \c 0 on success.
+ * \return         #MBEDTLS_ERR_SSL_BAD_INPUT_DATA if an argument is \c NULL.
+ * \return         #MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE if ChaCha20 is not
+ *                 available in the build.
+ */
+int mbedtls_ssl_quic_generate_chacha20_hp_mask(
+    const unsigned char key[32],
+    const unsigned char sample[16],
+    unsigned char mask[5]);
+
+/**
+ * \brief          Set the QUIC transport parameters to send in the TLS 1.3
+ *                 quic_transport_parameters extension.
+ *
+ *                 Calling this function with \p params set to \c NULL and
+ *                 \p params_len set to 0 clears any previously configured
+ *                 QUIC transport parameters. The input bytes are copied.
+ *                 To send an empty extension, pass a non-\c NULL \p params
+ *                 pointer and set \p params_len to 0.
+ *
+ * \param ssl      SSL context.
+ * \param params   Buffer holding the encoded QUIC transport parameters.
+ *                 This may be \c NULL if \p params_len is 0.
+ * \param params_len
+ *                 Length of \p params in bytes. This must not exceed 65535.
+ *
+ * \return         \c 0 on success.
+ * \return         #MBEDTLS_ERR_SSL_BAD_INPUT_DATA if \p ssl is \c NULL,
+ *                 \p params is \c NULL while \p params_len is nonzero, or
+ *                 \p params_len is too large for a TLS extension.
+ * \return         #MBEDTLS_ERR_SSL_ALLOC_FAILED on allocation failure.
+ */
+int mbedtls_ssl_set_quic_transport_params(
+    mbedtls_ssl_context *ssl,
+    const unsigned char *params,
+    size_t params_len);
+
+/**
+ * \brief          Get the QUIC transport parameters received from the peer.
+ *
+ *                 The returned pointer is owned by the SSL context and remains
+ *                 valid until mbedtls_ssl_session_reset() or
+ *                 mbedtls_ssl_free() is called on \p ssl.
+ *
+ * \param ssl      SSL context.
+ * \param params   On success, receives a pointer to the encoded peer QUIC
+ *                 transport parameters, or \c NULL if none have been received.
+ * \param params_len
+ *                 On success, receives the length of \p params in bytes.
+ *
+ * \return         \c 0 on success.
+ * \return         #MBEDTLS_ERR_SSL_BAD_INPUT_DATA if an argument is \c NULL.
+ */
+int mbedtls_ssl_get_peer_quic_transport_params(
+    const mbedtls_ssl_context *ssl,
+    const unsigned char **params,
+    size_t *params_len);
+#endif /* MBEDTLS_SSL_PROTO_TLS1_3 */
 
 #if defined(MBEDTLS_SSL_PROTO_DTLS)
 
@@ -4628,20 +4784,27 @@ size_t mbedtls_ssl_get_bytes_avail(const mbedtls_ssl_context *ssl);
 uint32_t mbedtls_ssl_get_verify_result(const mbedtls_ssl_context *ssl);
 
 /**
- * \brief          Return the id of the current ciphersuite
+ * \brief          Return the ID of the current ciphersuite.
+ *
+ *                 This function returns the ciphersuite selected by an
+ *                 ongoing handshake as soon as it is available.
  *
  * \param ssl      SSL context
  *
- * \return         a ciphersuite id
+ * \return         A ciphersuite ID, or \c 0 if none is available.
  */
 int mbedtls_ssl_get_ciphersuite_id_from_ssl(const mbedtls_ssl_context *ssl);
 
 /**
- * \brief          Return the name of the current ciphersuite
+ * \brief          Return the name of the current ciphersuite.
+ *
+ *                 This function returns the ciphersuite selected by an
+ *                 ongoing handshake as soon as it is available.
  *
  * \param ssl      SSL context
  *
- * \return         a string containing the ciphersuite name
+ * \return         A string containing the ciphersuite name, or \c NULL if
+ *                 none is available.
  */
 const char *mbedtls_ssl_get_ciphersuite(const mbedtls_ssl_context *ssl);
 

@@ -1151,6 +1151,14 @@ static int ssl_tls13_generate_early_key(mbedtls_ssl_context *ssl,
             MBEDTLS_SSL_TLS_PRF_NONE /* TODO: FIX! */);
     }
 
+    ret = mbedtls_ssl_quic_export_secret(
+        ssl, MBEDTLS_SSL_KEY_EXPORT_TLS1_3_CLIENT_EARLY_SECRET,
+        tls13_early_secrets.client_early_traffic_secret, hash_len);
+    if (ret != 0) {
+        MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_quic_export_secret", ret);
+        goto cleanup;
+    }
+
     ret = ssl_tls13_make_traffic_key(
         hash_alg,
         tls13_early_secrets.client_early_traffic_secret,
@@ -1362,6 +1370,22 @@ static int ssl_tls13_generate_handshake_keys(mbedtls_ssl_context *ssl,
             handshake->randbytes,
             handshake->randbytes + MBEDTLS_CLIENT_HELLO_RANDOM_LEN,
             MBEDTLS_SSL_TLS_PRF_NONE /* TODO: FIX! */);
+    }
+
+    ret = mbedtls_ssl_quic_export_secret(
+        ssl, MBEDTLS_SSL_KEY_EXPORT_TLS1_3_CLIENT_HANDSHAKE_TRAFFIC_SECRET,
+        tls13_hs_secrets->client_handshake_traffic_secret, hash_len);
+    if (ret != 0) {
+        MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_quic_export_secret", ret);
+        return ret;
+    }
+
+    ret = mbedtls_ssl_quic_export_secret(
+        ssl, MBEDTLS_SSL_KEY_EXPORT_TLS1_3_SERVER_HANDSHAKE_TRAFFIC_SECRET,
+        tls13_hs_secrets->server_handshake_traffic_secret, hash_len);
+    if (ret != 0) {
+        MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_quic_export_secret", ret);
+        return ret;
     }
 
     ret = mbedtls_ssl_tls13_make_traffic_keys(
@@ -1623,6 +1647,22 @@ static int ssl_tls13_generate_application_keys(
             handshake->randbytes + MBEDTLS_CLIENT_HELLO_RANDOM_LEN,
             MBEDTLS_SSL_TLS_PRF_NONE /* TODO: this should be replaced by
                                         a new constant for TLS 1.3! */);
+    }
+
+    ret = mbedtls_ssl_quic_export_secret(
+        ssl, MBEDTLS_SSL_KEY_EXPORT_TLS1_3_CLIENT_APPLICATION_TRAFFIC_SECRET,
+        app_secrets->client_application_traffic_secret_N, hash_len);
+    if (ret != 0) {
+        MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_quic_export_secret", ret);
+        goto cleanup;
+    }
+
+    ret = mbedtls_ssl_quic_export_secret(
+        ssl, MBEDTLS_SSL_KEY_EXPORT_TLS1_3_SERVER_APPLICATION_TRAFFIC_SECRET,
+        app_secrets->server_application_traffic_secret_N, hash_len);
+    if (ret != 0) {
+        MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ssl_quic_export_secret", ret);
+        goto cleanup;
     }
 
     MBEDTLS_SSL_DEBUG_BUF(4, "client application_write_key:",

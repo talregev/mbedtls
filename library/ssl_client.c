@@ -844,7 +844,8 @@ static int ssl_prepare_client_hello(mbedtls_ssl_context *ssl)
 #endif /* MBEDTLS_SSL_PROTO_TLS1_2 */
 
 #if defined(MBEDTLS_SSL_TLS1_3_COMPATIBILITY_MODE)
-    if (ssl->tls_version == MBEDTLS_SSL_VERSION_TLS1_3) {
+    if (ssl->tls_version == MBEDTLS_SSL_VERSION_TLS1_3 &&
+        !mbedtls_ssl_quic_is_enabled(ssl)) {
         /*
          * Create a legacy session identifier for the purpose of middlebox
          * compatibility only if one has not been created already, which is
